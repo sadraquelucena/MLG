@@ -45,6 +45,7 @@ website:                  # Configurações específicas do website
       contents: 
       - href: aulas/11-Modelagem_dados_de_contagem/conteudo.qmd
       - href: aulas/12-Modelagem_dados_binarios/conteudo.qmd
+      - href: aulas/13-Modelagem_dados_contínuos/conteudo.qmd
       
 
 format:                      # Configurações do formato HTML

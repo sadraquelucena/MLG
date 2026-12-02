@@ -573,7 +573,7 @@ lmtest::lrtest(mod_ig_identidade3, mod_ig_ambos2)
 drop1(mod_ig_ambos2, test = "Chisq")
 drop1(mod_ig_gordura2, test = "Chisq")
 
-# inclusão de ambos melhora o modelo. vamos manter.
+# inclusão de gordura^a é significativa o modelo.
 
 # 6.1 Análise dos resíduos
 
