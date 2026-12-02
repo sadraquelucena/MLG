@@ -1,0 +1,928 @@
+---
+title: "13. Modelagem de Dados Contínuos"
+format:
+  html:
+    toc: false
+    anchor-sections: false
+---
+
+
+Nesta aula, vamos modelar dados nutricionais de cereais norte-americanos, com o objetivo de modelar as calorias dos cereais.
+
+- Código R: [Aqui](/aulas/13-Modelagem_dados_contínuos/slides/codigo_modelagem_dados_continuos.R){target="_blank"}
+
+
+----------------
+
+
+# Dados e variáveis
+
+O conjunto de dados `UScereal` do pacote `MASS` contém 65 cereais e oito variáveis numéricas utilizadas nesta análise. Inicialmente vamos traduzir as variáveis para português.
+
+```{r}
+#| echo: true
+#| eval: true
+
+# PACOTES
+library(tidyverse)
+library(patchwork) # para manipulação de alguns gráficos
+
+data(UScereal, package = "MASS")
+
+# Traduzindo as variáveis para português
+dados <- UScereal |>
+  dplyr::transmute(
+    calorias = calories,
+    proteina = protein,  # em gramas
+    gordura = fat,       # em miligramas
+    sodio = sodium,      # em gramas
+    fibra = fibre,       # em gramas
+    carbo = carbo,       # em gramas
+    acucar = sugars,     # em gramas
+    potassio = potassium # em gramas
+  )
+```
+
+Temos então 8 variáveis:
+
+- `calorias` (variável resposta): kcal por porção;
+- `proteina`: gramas de proteína por porção;
+- `gordura`: gramas de gordura por porção;
+- `fibra`: gramas de fibra por porção;
+- `sodio`: miligramas de sódio por porção;
+- `carbo`: gramas de caboidratos por porção;
+- `acucar`: gramas de açũcares por porção;
+- `potassio`: gramas de potássio por porção.
+
+## Inspeção inicial
+
+```{r}
+#| echo: true
+#| eval: true
+
+str(dados)
+head(dados)
+```
+
+A Tabela @tbl-descritivas apresenta as estatísticas descritivas das variáveis.
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: tbl-descritivas
+#| tbl-cap: "Estatísticas descritivas das variáveis nutricionais e do conteúdo calórico."
+
+# Medidas descritivas
+resumo <- dados |>
+  summarise(
+    across(
+      everything(),
+      list(
+        n = ~ sum(!is.na(.x)),
+        media = ~ mean(.x, na.rm = TRUE),
+        mediana = ~ median(.x, na.rm = TRUE),
+        dp = ~ sd(.x, na.rm = TRUE),
+        q1 = ~ quantile(.x, 0.25, na.rm = TRUE),
+        q3 = ~ quantile(.x, 0.75, na.rm = TRUE),
+        minimo = ~ min(.x, na.rm = TRUE),
+        maximo = ~ max(.x, na.rm = TRUE),
+        cv = ~ 100 * sd(.x, na.rm = TRUE) / mean(.x, na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  ) |>
+  tidyr::pivot_longer(
+    everything(),
+    names_to = c("variavel", ".value"),
+    names_pattern = "(.+)_(mediana|media|n|dp|q1|q3|minimo|maximo|cv)"
+  )
+
+resumo |>
+  knitr::kable(align = "lrrrrrrrrr", digits = 1)
+```
+
+A distribuição das calorias por porção é apresentada na @fig-distribuicao-calorias. O histograma, a curva de densidade e o boxplot permitem examinar a concentração dos valores, a assimetria e a presença de observações potencialmente discrepantes.
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: fig-distribuicao-calorias
+#| fig-cap: "Distribuição do conteúdo calórico dos cereais."
+#| fig-width: 7
+#| fig-height: 5
+
+p1 <- ggplot(dados, aes(x = calorias)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 15,
+    fill = "#36A477",
+    color = "#F7FBF8",
+    linewidth = 0.7
+  ) +
+  geom_density(color = "#145A43", linewidth = 1.2) +
+  geom_vline(
+    xintercept = mean(dados$calorias),
+    color = "#A5C957",
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = median(dados$calorias),
+    color = "#174735",
+    linewidth = 1,
+    linetype = "dotted"
+  ) +
+  labs(x = "Calorias (kcal por porção)", y = "Densidade") +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "#E7F0E9"),
+    axis.text = element_text(color = "#526B5D")
+  )
+
+p2 <- ggplot(dados, aes(x = calorias, y = 0)) +
+  geom_boxplot(
+    fill = "#B8E0C2",
+    color = "#28664D",
+    width = 0.35,
+    outlier.color = "#145A43"
+  ) +
+  labs(x = "Calorias (kcal por porção)", y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    panel.grid = element_blank()
+  )
+
+p1 / p2 + plot_layout(heights = c(3, 0.8))
+```
+
+
+A distribuição das variáveis explicativas é apresentada na @fig-preditores. A inspeção dessas distribuições permite identificar escalas distintas, assimetrias e valores extremos, aspectos relevantes para a etapa de modelagem.
+
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: fig-preditores
+#| fig-cap: "Distribuição das características nutricionais dos cereais."
+#| fig-width: 8
+#| fig-height: 7
+
+dados_longos <- dados |>
+  pivot_longer(
+    cols = -calorias,
+    names_to = "variavel",
+    values_to = "valor"
+  )
+
+criar_painel <- function(v) {
+  base <- dados_longos |> filter(variavel == v)
+
+  a <- ggplot(base, aes(x = valor)) +
+    geom_histogram(
+      aes(y = after_stat(density)),
+      bins = 12,
+      fill = "#36A477",
+      color = "#F7FBF8"
+    ) +
+    geom_density(color = "#145A43", linewidth = 0.8) +
+    labs(title = v, x = NULL, y = "Densidade") +
+    theme_minimal(base_size = 10) +
+    theme(
+      plot.title = element_text(face = "bold", color = "#174735"),
+      panel.grid.minor = element_blank(),
+      panel.grid.major = element_line(color = "#E7F0E9")
+    )
+
+  b <- ggplot(base, aes(x = valor, y = 0)) +
+    geom_boxplot(
+      fill = "#B8E0C2",
+      color = "#28664D",
+      width = 0.4
+    ) +
+    labs(x = NULL, y = NULL) +
+    theme_minimal(base_size = 9) +
+    theme(
+      axis.text.y = element_blank(),
+      axis.ticks.y = element_blank(),
+      panel.grid = element_blank()
+    )
+
+  a / b + plot_layout(heights = c(3, 0.7))
+}
+
+paineis <- names(dados |> select(-calorias)) |> map(criar_painel)
+wrap_plots(paineis, ncol = 3)
+```
+
+
+A relação marginal entre calorias e cada característica nutricional é apresentada na @fig-relacoes. As curvas LOESS têm finalidade exploratória: ajudam a visualizar tendências e possíveis curvaturas, mas não representam efeitos ajustados pelas demais variáveis.
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: fig-relacoes
+#| fig-cap: "Relação entre o conteúdo calórico e as características nutricionais."
+#| fig-width: 8
+#| fig-height: 6
+
+dados |>
+  pivot_longer(
+    cols = -calorias,
+    names_to = "preditor",
+    values_to = "valor"
+  ) |>
+  ggplot(aes(x = valor, y = calorias)) +
+  geom_point(color = "#36A477", alpha = 0.75, size = 1.8) +
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    color = "#145A43",
+    fill = "#B8E0C2",
+    alpha = 0.35,
+    linewidth = 1
+  ) +
+  facet_wrap(~ preditor, scales = "free_x", ncol = 3) +
+  labs(
+    x = "Valor do preditor",
+    y = "Calorias (kcal por porção)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    strip.text = element_text(face = "bold", color = "#174735"),
+    axis.text = element_text(color = "#526B5D"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "#E7F0E9")
+  )
+```
+
+
+A correlação entre as preditoras foram examinadas na @fig-correlacoes. Note que fibra e potássio apresentam alta correlação entre si e com proteína.
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: fig-correlacoes
+#| fig-cap: "Matriz de correlação entre as variáveis explicativas."
+#| fig-width: 7
+#| fig-height: 6
+
+correlacoes <- dados |>
+  select(-calorias) |>
+  cor(use = "pairwise.complete.obs") |>
+  as.data.frame() |>
+  rownames_to_column("variavel1") |>
+  pivot_longer(
+    cols = -variavel1,
+    names_to = "variavel2",
+    values_to = "correlacao"
+  )
+
+ggplot(correlacoes, aes(x = variavel1, y = variavel2, fill = correlacao)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", correlacao)), size = 3) +
+  scale_fill_gradient2(
+    low = "#B8E0C2",
+    mid = "#F7FBF8",
+    high = "#145A43",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  coord_equal() +
+  labs(x = NULL, y = NULL, fill = "Correlação") +
+  theme_minimal(base_size = 10) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid = element_blank()
+  )
+```
+
+
+
+# Metodologia estatística
+
+Foram ajustados modelos com distribuição Normal, Gama e Inversa Gaussiana, considerando diferentes funções de ligação. Inicialmente, a comparação foi realizada mantendo a mesma estrutura de preditores, de modo a avaliar conjuntamente as combinações de família e ligação.
+
+
+## Especificação dos modelos completos
+
+Inicialmente, todos os modelos foram ajustados com a fórmula `calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio`. Essa especificação permite comparar as distribuições e funções de ligação mantendo constantes a resposta, as covariáveis e a amostra utilizada.
+
+```{r}
+#| echo: true
+#| eval: true
+
+# Modelo Normal com ligação identidade
+mod_normal_identidade <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = gaussian(link = "identity"),
+  data = dados
+)
+
+# Modelo Normal com ligação logarítmica
+mod_normal_log <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = gaussian(link = "log"),
+  data = dados
+)
+
+# Modelo Normal com ligação inversa
+mod_normal_inversa <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = gaussian(link = "inverse"),
+  data = dados
+)
+
+# Modelo Gama com ligação logarítmica
+mod_gama_log <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = Gamma(link = "log"),
+  data = dados
+)
+
+# Modelo Gama com ligação inversa
+mod_gama_inversa <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = Gamma(link = "inverse"),
+  data = dados
+)
+
+# Modelo Gama com ligação identidade
+mod_gama_identidade <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = Gamma(link = "identity"),
+  data = dados
+)
+# Modelo Inversa Gaussiana com ligação 1/mu^2
+mod_ig_1mu2 <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = inverse.gaussian(link = "1/mu^2"),
+  data = dados
+)
+
+# Modelo Inversa Gaussiana com ligação inversa
+mod_ig_inversa <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = inverse.gaussian(link = "inverse"),
+  data = dados
+)
+
+# Modelo Inversa Gaussiana com ligação identidade
+mod_ig_identidade <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+# Modelo Inversa Gaussiana com ligação logarítmica
+mod_ig_log <- glm(
+  calorias ~ proteina + gordura + sodio + fibra + carbo + acucar + potassio,
+  family = inverse.gaussian(link = "log"),
+  data = dados
+)
+```
+
+
+# Resultados
+
+## Comparação inicial das distribuições e ligações
+
+Os modelos ajustados foram comparados seguindo o Critério de Informação de Akaike (AIC) e o Critério de Informação Bayesiano (BIC). A regressão Inversa Gaussiana com ligação identidade foi selecionada.
+
+```{r}
+#| echo: true
+#| eval: true
+
+AIC(
+  mod_normal_identidade,
+  mod_normal_log,
+  mod_normal_inversa,
+  mod_gama_log,
+  mod_gama_inversa,
+  mod_gama_identidade,
+  mod_ig_1mu2,
+  mod_ig_inversa,
+  mod_ig_identidade,
+  mod_ig_log
+)
+BIC(
+  mod_normal_identidade,
+  mod_normal_log,
+  mod_normal_inversa,
+  mod_gama_log,
+  mod_gama_inversa,
+  mod_gama_identidade,
+  mod_ig_1mu2,
+  mod_ig_inversa,
+  mod_ig_identidade,
+  mod_ig_log
+)
+```
+
+
+
+# Seleção de variáveis e colinearidade
+
+No modelo Inversa Gaussiana com ligação identidade, a inspeção dos fatores de inflação da variância (VIF) indicou forte colinearidade envolvendo fibra e potássio. Isso sugere eredundância da informação dessas variáveis na amostra. Além disso, foi verificado que ambas variáveis não eram significativas no modelo.
+
+```{r}
+#| echo: true
+#| eval: true
+
+car::vif(mod_ig_identidade)
+drop1(mod_ig_identidade, test = "Chisq")
+```
+
+Foram removidas fibra e potássio do modelo. A seleção de covariáveis foi conduzida por meio de testes de exclusão individual (função `drop1()`) baseados no Teste da Razão de Verossimilhanças (LRT). 
+
+```{r}
+#| echo: true
+#| eval: true
+
+# Modelo sem Fibra
+mod_ig_identidade2 <- glm(
+  calorias ~ proteina + gordura + sodio + carbo + acucar + potassio,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+
+drop1(mod_ig_identidade2, test = "Chisq")
+
+# Modelo sem Fibra e Potássio
+mod_ig_identidade3 <- glm(
+  calorias ~ proteina + gordura + sodio + carbo + acucar,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+
+drop1(mod_ig_identidade3, test = "Chisq")
+
+AIC(mod_ig_identidade, mod_ig_identidade3)
+
+BIC(mod_ig_identidade, mod_ig_identidade3)
+
+## Comparação do modelo completo com o reduzido
+lmtest::lrtest(mod_ig_identidade3, mod_ig_identidade)
+```
+
+
+# Análise de resíduos do modelo
+
+Em seguida foi realizada a análise de resíduos do modelo para avaliar o ajuste. Como se pode observar abaixo, o gráfico de resíduos *versus* valores ajustados apresentou um padrão não aleatório.
+
+```{r}
+#| echo: true
+#| eval: true
+
+par(mfrow = c(2, 2))
+plot(mod_ig_identidade3)
+
+set.seed(123)
+par(mfrow = c(1, 1))
+hnp::hnp(mod_ig_identidade3, sim = 999, print.on = T, paint.out = T)
+```
+
+Isso motivou a inspeção exploratória dos resíduos *versus* as preditoras e identificadas possíveis relações não lineares para gordura e carboidrato.
+
+```{r}
+#| echo: true
+#| eval: true
+
+# O gráfico de resíduos vs valores ajustados está ruim
+# Vamos analisar o gráfico dos resíduos vs variáveis explicativas para
+# ver se podemos melhorar o ajuste
+
+# Construir a base para os gráficos
+dados_residuos <- mod_ig_identidade3$model |>
+  mutate(
+    residuo_pearson = residuals(
+      mod_ig_identidade3,
+      type = "pearson"
+    )
+  ) |>
+  tidyr::pivot_longer(
+    cols = c(proteina, gordura, sodio, carbo, acucar),
+    names_to = "variavel",
+    values_to = "valor"
+  )
+
+# Gráficos dos resíduos versus variáveis explicativas
+ggplot(
+  dados_residuos,
+  aes(x = valor, y = residuo_pearson)
+) +
+  geom_hline(
+    yintercept = 0,
+    color = "#174735",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    color = "#36A477",
+    alpha = 0.75,
+    size = 2.2
+  ) +
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    color = "#145A43",
+    fill = "#B8E0C2",
+    alpha = 0.35,
+    linewidth = 1
+  ) +
+  facet_wrap(
+    ~variavel,
+    scales = "free_x",
+    ncol = 3
+  ) +
+  labs(
+    title = "Resíduos de Pearson versus variáveis explicativas",
+    subtitle = "Modelo Inversa Gaussiana com ligação identidade",
+    x = "Valor da variável explicativa",
+    y = "Resíduos de Pearson"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16,
+      color = "#174735"
+    ),
+    plot.subtitle = element_text(
+      color = "#668575",
+      size = 11
+    ),
+    strip.text = element_text(
+      face = "bold",
+      color = "#174735"
+    ),
+    axis.text = element_text(color = "#526B5D"),
+    axis.title = element_text(color = "#174735"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(
+      color = "#E7F0E9",
+      linewidth = 0.4
+    )
+  )
+```
+
+# Reajuste do modelo
+
+ A inspeção visual indica que podemos haver uma relação não linear para as preditoras carbo e gordura. Foram então ajustados três modelos adicionais: um com carboidrato ao quadrado, outro com gordura ao quadrado e um terceiro com ambos os termos quadráticos.
+
+```{r}
+#| echo: true
+#| eval: true
+
+# carbo ao quadrado
+mod_ig_carbo2 <- glm(
+  calorias ~ proteina + gordura + sodio + carbo + I(carbo^2) + acucar,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+
+# gordura ao quadrado
+mod_ig_gordura2 <- glm(
+  calorias ~ proteina + gordura + I(gordura^2) + sodio + carbo + acucar,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+
+# ambos ao quadrado
+mod_ig_ambos2 <- glm(
+  calorias ~ proteina +
+    gordura +
+    I(gordura^2) +
+    sodio +
+    carbo +
+    I(carbo^2) +
+    acucar,
+  family = inverse.gaussian(link = "identity"),
+  data = dados
+)
+
+AIC(
+  mod_ig_identidade3,
+  mod_ig_carbo2,
+  mod_ig_gordura2,
+  mod_ig_ambos2
+)
+
+BIC(
+  mod_ig_identidade3,
+  mod_ig_carbo2,
+  mod_ig_gordura2,
+  mod_ig_ambos2
+)
+
+lmtest::lrtest(mod_ig_identidade3, mod_ig_carbo2)
+lmtest::lrtest(mod_ig_identidade3, mod_ig_gordura2)
+lmtest::lrtest(mod_ig_identidade3, mod_ig_ambos2)
+
+# O modelo com apenas de gordura^2 melhora o modelo e tem menor BIC
+drop1(mod_ig_ambos2, test = "Chisq")
+drop1(mod_ig_gordura2, test = "Chisq")
+```
+
+# Análise de resíduos do modelo reajustado
+
+O modelo apresentou alguma melhora. Como a inclusão de gordura^2 foi significativa, optamos porMantê-la.
+
+```{r}
+#| echo: true
+#| eval: true
+
+par(mfrow = c(2, 2))
+plot(mod_ig_gordura2)
+
+set.seed(123)
+par(mfrow = c(1, 1))
+hnp::hnp(mod_ig_gordura2, sim = 999, print.on = T, paint.out = T)
+```
+
+Gráficos mais elegantes:
+
+```{r}
+#| echo: true
+#| eval: true
+
+# Gráficos mais elegantes com ggplot2
+modelo <- mod_ig_gordura2
+
+diagnosticos <- tibble(
+  ajustados = fitted(modelo),
+  residuos_pearson = residuals(modelo, type = "pearson"),
+  residuos_deviance = residuals(modelo, type = "deviance"),
+  leverage = hatvalues(modelo),
+  cooks = cooks.distance(modelo),
+  observacao = seq_len(nobs(modelo))
+) |>
+  mutate(
+    raiz_residuos = sqrt(abs(residuos_pearson)),
+    influencia = cooks > 4 / nobs(modelo)
+  )
+
+## 6.1 Resídos de pearson versus valores ajustados
+ggplot(
+  diagnosticos,
+  aes(x = ajustados, y = residuos_pearson)
+) +
+  geom_point(
+    color = "#36A477",
+    alpha = 0.8,
+    size = 2.5
+  ) +
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    color = "#145A43",
+    fill = "#B8E0C2",
+    alpha = 0.35,
+    linewidth = 1
+  ) +
+  geom_hline(
+    yintercept = 0,
+    color = "#174735",
+    linetype = "dashed",
+    linewidth = 0.7
+  ) +
+  labs(
+    title = "Resíduos versus ajustados",
+    x = "Valores ajustados",
+    y = "Resíduos de Pearson"
+  ) +
+  theme_minimal(base_size = 12)
+
+## 6.2 Gráfico de escala-localização
+ggplot(
+  diagnosticos,
+  aes(x = ajustados, y = raiz_residuos)
+) +
+  geom_point(
+    color = "#36A477",
+    alpha = 0.8,
+    size = 2.5
+  ) +
+  geom_smooth(
+    method = "loess",
+    formula = y ~ x,
+    color = "#145A43",
+    fill = "#B8E0C2",
+    alpha = 0.35,
+    linewidth = 1
+  ) +
+  labs(
+    title = "Escala-localização",
+    x = "Valores ajustados",
+    y = expression(sqrt("|Resíduos de Pearson|"))
+  ) +
+  theme_minimal(base_size = 12)
+
+# 6.2 Distância de Cook
+dados_cook <- tibble(
+  observacao = seq_along(cooks.distance(mod_ig_identidade3)),
+  cook = cooks.distance(mod_ig_identidade3)
+) |>
+  mutate(
+    influencia = cook > 4 / nrow(dados)
+  )
+
+ggplot(dados_cook, aes(x = observacao, y = cook)) +
+  geom_col(
+    aes(fill = influencia),
+    width = 0.75,
+    alpha = 0.9
+  ) +
+  geom_hline(
+    yintercept = 4 / nrow(dados),
+    color = "#145A43",
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  geom_text(
+    data = dados_cook |> filter(influencia),
+    aes(label = observacao),
+    color = "#174735",
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  scale_fill_manual(
+    values = c(
+      "FALSE" = "#B8E0C2",
+      "TRUE" = "#36A477"
+    ),
+    labels = c(
+      "FALSE" = "Abaixo do limite",
+      "TRUE" = "Acima do limite"
+    )
+  ) +
+  labs(
+    title = "Distância de Cook",
+    subtitle = paste0(
+      "Modelo Inversa Gaussiana | Limite de referência = ",
+      round(4 / nrow(dados), 3)
+    ),
+    x = "Observação",
+    y = "Distância de Cook",
+    fill = NULL
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, nrow(dados), by = 5)
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16,
+      color = "#174735"
+    ),
+    plot.subtitle = element_text(color = "#668575"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "#E7F0E9"),
+    legend.position = "bottom"
+  )
+
+# 6.4 Envelope simulado meio-normal
+# Organizar os dados do envelope
+set.seed(123)
+envelope <- hnp::hnp(mod_ig_gordura2, sim = 999, print.on = T, paint.out = T, plot.sim = F)
+
+dados_hnp <- tibble(
+  quantis = envelope$x,
+  inferior = as.numeric(envelope$lower),
+  mediana = as.numeric(envelope$median),
+  superior = as.numeric(envelope$upper),
+  observado = as.numeric(envelope$residuals)
+) |>
+  mutate(
+    fora = observado < inferior | observado > superior
+  )
+
+# Gráfico
+ggplot(dados_hnp, aes(x = quantis)) +
+
+  # Região do envelope simulado
+  geom_ribbon(
+    aes(ymin = inferior, ymax = superior),
+    fill = "#B8E0C2",
+    alpha = 0.65
+  ) +
+
+  # Mediana das simulações
+  geom_line(
+    aes(y = mediana),
+    color = "#145A43",
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+
+  # Resíduos observados
+  geom_point(
+    aes(y = observado, color = fora),
+    size = 2.5,
+    alpha = 0.85
+  ) +
+
+  scale_color_manual(
+    values = c(
+      "FALSE" = "#36A477",
+      "TRUE" = "#174735"
+    ),
+    labels = c(
+      "FALSE" = "Dentro do envelope",
+      "TRUE" = "Fora do envelope"
+    )
+  ) +
+
+  labs(
+    title = "Envelope simulado de resíduos",
+    subtitle = "Modelo Inversa Gaussiana | 999 simulações",
+    x = "Quantis teóricos",
+    y = "Resíduos ordenados",
+    color = NULL
+  ) +
+
+  theme_minimal(base_size = 13) +
+
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 16,
+      color = "#174735"
+    ),
+    plot.subtitle = element_text(
+      color = "#668575",
+      size = 11
+    ),
+    axis.text = element_text(color = "#526B5D"),
+    axis.title = element_text(color = "#174735"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(
+      color = "#E7F0E9",
+      linewidth = 0.4
+    ),
+    legend.position = "bottom"
+  )
+
+```
+
+
+# Estimativas dos parâmetros
+
+
+
+```{r}
+#| echo: true
+#| eval: true
+#| label: tbl-coeficientes
+#| tbl-cap: "Estimativas dos coeficientes e intervalos de confiança de 95%."
+
+summary(mod_ig_gordura2)
+confint(mod_ig_gordura2)
+
+cbind(
+  Beta = coef((mod_ig_gordura2)),
+  IC95_inferior = exp(confint(mod_ig_gordura2))[, 1],
+  IC95_superior = exp(confint(mod_ig_gordura2))[, 2]
+) |>
+  knitr::kable(align = "lrrr", digits = 1)
+```
+
+
+Interpretação dos coeficientes:
+
+| Variável	|  Beta	|  Interpretação|
+|:----------|-------:|:----------------------------------------------------|
+| Proteína	|  4,2353 |	Um aumento de 1 g de proteína está associado a um aumento médio de aproximadamente 4,24 kcal, mantendo os demais preditores constantes.|
+| Gordura	|    4,2339	| O coeficiente linear da gordura é positivo, mas sua interpretação deve considerar o termo quadrático.|
+| Gordura²	|  0,8575 |	Indica curvatura positiva: a associação entre gordura e calorias aumenta à medida que aumenta o teor de gordura.|
+| Sódio	|      0,0221	| Um aumento de 1 mg de sódio está associado a um aumento médio de aproximadamente 0,022 kcal, mantendo as demais variáveis constantes.|
+| Carboidrato	| 4,0155	| Um aumento de 1 g de carboidrato está associado a um aumento médio de aproximadamente 4,02 kcal.|
+| Açúcar	|    4,2085	| Um aumento de 1 g de açúcar está associado a um aumento médio de aproximadamente 4,21 kcal.|
+
+# Previsão para um novo cereal
+
+Para ilustrar o uso do modelo, foi considerada uma nova observação com 3 g de proteína, 2 g de gordura, 150 mg de sódio, 25 g de carboidrato e 8 g de açúcar por porção. Foram estimadas 157,723 calorias por porção.
+
+
+```{r}
+#| echo: true
+#| eval: true
+
+# Novo cereal
+novo_cereal <- data.frame(
+  proteina = 3,
+  gordura = 2,
+  sodio = 150,
+  carbo = 25,
+  acucar = 8
+)
+
+# Calorias estimadas
+predict(
+  mod_ig_gordura2,
+  newdata = novo_cereal,
+  type = "response"
+)
+```

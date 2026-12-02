@@ -14,7 +14,7 @@ library(pROC)
 
 data("Default", package = "ISLR2")
 
-# Traduindo as variáveis para português
+# Traduzindo as variáveis para português
 dados <- Default |>
   dplyr::rename(
     inadimplencia = default,
